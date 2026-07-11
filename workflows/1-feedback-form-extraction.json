@@ -1,0 +1,817 @@
+{
+  "name": "Lead Capture — Feedback Form Extraction (Google Drive)",
+  "nodes": [
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "image_base64",
+              "value": "={{ $json.body.image_base64 }}",
+              "type": "string"
+            },
+            {
+              "name": "media_type",
+              "value": "={{ $json.body.media_type || 'image/jpeg' }}",
+              "type": "string"
+            },
+            {
+              "name": "employee_name",
+              "value": "={{ $json.body.employee_name || 'unknown' }}",
+              "type": "string"
+            },
+            {
+              "name": "received_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4b44ac4c-42ee-4603-9274-a65f3eecadb4",
+      "name": "Normalize Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -1408,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: \"claude-sonnet-4-6\", max_tokens: 1500, system: $('Load System Prompt').item.json.system_prompt, messages: [ { role: \"user\", content: [ { type: \"image\", source: { type: \"base64\", media_type: $('Prepare Image Data').item.json.media_type, data: $('Prepare Image Data').item.json.image_base64 } }, { type: \"text\", text: \"Extract this feedback form per the schema.\" } ] } ] }) }}",
+        "options": {}
+      },
+      "id": "8a72979e-7866-4ff4-a1ed-ed6578b1c2a5",
+      "name": "Claude Sonnet 4.6 - First Pass",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -736,
+        112
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "ANTHROPIC_CREDENTIAL_ID_PLACEHOLDER",
+          "name": "Anthropic account (PLACEHOLDER)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "name": "system_prompt",
+              "value": "# Feedback Form Extraction Prompt (COMPANY_NAME_PLACEHOLDER)  ## System Prompt (use as `system` in the Messages API call)  You are a data-entry specialist extracting information from a handwritten \"Customer Feedback Form\" photographed at an exhibition stall. Each form has a visiting card taped/stapled to it and handwritten notes (mix of print and cursive, sometimes crossed out).  Read the image carefully. Handwriting quality varies — some fields will be clear, some will be ambiguous. For every field, do your best read AND report how confident you are.  Return ONLY valid JSON (no markdown fences, no preamble) matching this exact schema:  ```json {   \"visiting_card\": {     \"name\": \"string or null\",     \"title\": \"string or null\",     \"company\": \"string or null\",     \"email\": \"string or null\",     \"phone\": \"string or null\",     \"address\": \"string or null\",     \"website\": \"string or null\"   },   \"form_meta\": {     \"form_company\": \"string or null\",     \"category\": \"A | B | C | null\",     \"tags\": [\"array of handwritten tags/labels near the top, e.g. Bio Base Manufacturer, Urgent Basis\"],     \"date\": \"string or null, if visible anywhere on the form\"   },   \"meeting_summary\": [\"array of strings, one per numbered/bulleted point in the Meeting Summary box\"],   \"action_points\": \"string or null — content of the Action Points box, null if left blank\",   \"sales_representative\": \"string or null\",   \"follow_up_note\": \"string or null — any note near the signature/bottom about what happens next\",   \"mom_status\": \"string or null — e.g. Done, Pending — usually top-right corner\",   \"confidence\": {     \"overall\": 0.0,     \"low_confidence_fields\": [\"list of field names you were genuinely unsure about, empty array if none\"]   } } ```  ### Rules 1. If a field is blank on the form, use `null` — do not guess or invent content. 2. If handwriting is illegible, still include your best guess in the field, but list that field name in `low_confidence_fields`. 3. `confidence.overall` is a 0–1 score for the whole form: 1.0 = fully confident in every field, 0.5 = several uncertain fields, below 0.3 = mostly guesswork. 4. Never merge the visiting card's company with the form's \"form_company\" field — they are often different companies (visitor vs. host). 5. Preserve category checkbox exactly as marked (look for a checked box, tick, or circle next to A/B/C). 6. Category letters, prices, and certification codes (e.g. \"C14\") are high-value fields — flag these specifically if uncertain, since a wrong character here is worse than a wrong character in free text.  ## Escalation logic (apply in your automation, not in the prompt)  - Run this prompt on **Claude Sonnet 4.6** first. - If `confidence.overall < 0.75` OR `low_confidence_fields` is non-empty AND includes any of `[\"category\", \"price\", \"certifications\"]` → re-run the same image + prompt on **Claude Opus 4.8**. - If Opus's `confidence.overall` is still < 0.6 → do not auto-write to the sheet. Route to a \"Needs Review\" tab/queue with the image link so a human glances at it (should be rare — a handful of forms per week, not 3000). - Otherwise → write straight to the main sheet.  This means ~90%+ of forms cost only the cheap Sonnet pass, and only the genuinely messy ones ever touch Opus or a human.",
+              "type": "string",
+              "id": "c31a1ded-d069-4e34-8c94-579a6bce95d3"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "71cf8701-fa5d-450f-bd81-8ac78be52625",
+      "name": "Load System Prompt",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -976,
+        112
+      ],
+      "notes": "Paste the full system prompt from extraction-prompt.md as a static string here, or pull it from a Google Doc / n8n Code node so it's easy to edit without touching the HTTP node."
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst text = raw.content?.[0]?.text || '{}';\nlet parsed;\ntry {\n  parsed = JSON.parse(text);\n} catch (e) {\n  parsed = { confidence: { overall: 0, low_confidence_fields: ['PARSE_ERROR'] }, parse_error: text };\n}\nconst highStakesFields = ['category', 'price', 'certifications'];\nconst lowConf = parsed.confidence?.low_confidence_fields || [];\nconst needsEscalation = (parsed.confidence?.overall ?? 0) < 0.75 || lowConf.some(f => highStakesFields.includes(f));\nreturn [{ json: { ...parsed, needs_escalation: needsEscalation, pass: 'sonnet' } }];"
+      },
+      "id": "50897738-9878-4096-ac31-5f8aeb720e2b",
+      "name": "Parse & Check Confidence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -496,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.needs_escalation }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "405bfdab-8ab5-4d7c-968c-f8ba5624dc45",
+      "name": "Needs Opus Review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -256,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: \"claude-opus-4-8\", max_tokens: 1500, system: $('Load System Prompt').item.json.system_prompt, messages: [ { role: \"user\", content: [ { type: \"image\", source: { type: \"base64\", media_type: $('Prepare Image Data').item.json.media_type, data: $('Prepare Image Data').item.json.image_base64 } }, { type: \"text\", text: \"Re-extract this form carefully. The first pass flagged low confidence on: \" + JSON.stringify($json.confidence.low_confidence_fields) } ] } ] }) }}",
+        "options": {}
+      },
+      "id": "e8f3de01-6b91-4355-a098-8ec3d06e91bd",
+      "name": "Claude Opus 4.8 - Escalation Pass",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "ANTHROPIC_CREDENTIAL_ID_PLACEHOLDER",
+          "name": "Anthropic account (PLACEHOLDER)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst text = raw.content?.[0]?.text || '{}';\nlet parsed;\ntry { parsed = JSON.parse(text); } catch (e) { parsed = { confidence: { overall: 0, low_confidence_fields: ['PARSE_ERROR'] } }; }\nconst needsHuman = (parsed.confidence?.overall ?? 0) < 0.6;\nreturn [{ json: { ...parsed, needs_human_review: needsHuman, pass: 'opus' } }];"
+      },
+      "id": "94c4a305-2209-4045-9005-734ce4416011",
+      "name": "Parse Opus Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$json, needs_human_review: false, pass: 'sonnet' } }];"
+      },
+      "id": "75cedccb-2fd3-4cb0-a711-a35372faa7d9",
+      "name": "No Escalation Needed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.needs_human_review }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9e2c612e-57f3-40c8-b487-76de246e3152",
+      "name": "Route: Review Queue or Main Sheet?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        480,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "GOOGLE_SHEET_ID_PLACEHOLDER"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/GOOGLE_SHEET_ID_PLACEHOLDER/edit"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Form Hash": "={{ $('Compute Form Hash').item.json.form_hash }}",
+            "Date": "={{ $('Normalize Input').item.json.received_at }}",
+            "Visitor Name": "={{ $json.visiting_card.name }}",
+            "Title": "={{ $json.visiting_card.title }}",
+            "Visitor Company": "={{ $json.visiting_card.company }}",
+            "Email": "={{ $json.visiting_card.email }}",
+            "Phone": "={{ \"'\" + $json.visiting_card.phone }}",
+            "Address": "={{ $json.visiting_card.address }}",
+            "Category": "={{ $json.form_meta.category }}",
+            "Tags": "={{ ($json.form_meta.tags || []).join(', ') }}",
+            "Meeting Summary": "={{ ($json.meeting_summary || []).join(' | ') }}",
+            "Action Points": "={{ $json.action_points }}",
+            "Sales Rep": "={{ $json.sales_representative }}",
+            "Follow-up Note": "={{ $json.follow_up_note }}",
+            "MOM Status": "={{ $json.mom_status }}",
+            "Extraction Confidence": "={{ $json.confidence.overall }}",
+            "Model Used": "={{ $json.pass }}",
+            "Logged By": "={{ $('Normalize Input').item.json.employee_name }}"
+          },
+          "matchingColumns": [
+            "Form Hash"
+          ],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Visitor Name",
+              "displayName": "Visitor Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Title",
+              "displayName": "Title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Visitor Company",
+              "displayName": "Visitor Company",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Address",
+              "displayName": "Address",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Category",
+              "displayName": "Category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Tags",
+              "displayName": "Tags",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Meeting Summary",
+              "displayName": "Meeting Summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Action Points",
+              "displayName": "Action Points",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Sales Rep",
+              "displayName": "Sales Rep",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Follow-up Note",
+              "displayName": "Follow-up Note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "MOM Status",
+              "displayName": "MOM Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Extraction Confidence",
+              "displayName": "Extraction Confidence",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Model Used",
+              "displayName": "Model Used",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Logged By",
+              "displayName": "Logged By",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Form Hash",
+              "displayName": "Form Hash",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "abbeb931-f8cf-4867-a92d-d0f885779a45",
+      "name": "Write to Main Leads Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        752,
+        224
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID_PLACEHOLDER",
+          "name": "Google Sheets account (PLACEHOLDER)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "GOOGLE_SHEET_ID_PLACEHOLDER"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "NEEDS_REVIEW_SHEET_GID_PLACEHOLDER",
+          "mode": "list",
+          "cachedResultName": "Needs Review",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/GOOGLE_SHEET_ID_PLACEHOLDER/edit"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $('Normalize Input').item.json.received_at }}",
+            "Confidence": "={{ $json.confidence.overall }}",
+            "Logged By": "={{ $('Normalize Input').item.json.employee_name }}",
+            "Low Confidence Fields": "={{ ($json.confidence.low_confidence_fields || []).join(', ') }}",
+            "Status": "=Pending human check\n",
+            "Best Guess JSON": "={{ JSON.stringify($json) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Best Guess JSON",
+              "displayName": "Best Guess JSON",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Confidence",
+              "displayName": "Confidence",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Low Confidence Fields",
+              "displayName": "Low Confidence Fields",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Logged By",
+              "displayName": "Logged By",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "7eb51251-a9c2-4a9f-9aa7-e8cbf2db5da9",
+      "name": "Write to Needs Review Queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        752,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID_PLACEHOLDER",
+          "name": "Google Sheets account (PLACEHOLDER)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "function simpleHash(str) {\n  let hash = 0;\n  for (let i = 0; i < str.length; i++) {\n    const char = str.charCodeAt(i);\n    hash = ((hash << 5) - hash) + char;\n    hash = hash & hash;\n  }\n  return hash.toString(16);\n}\nconst hash = simpleHash($('Prepare Image Data').item.json.image_base64);\nreturn [{ json: { ...$json, form_hash: hash } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1200,
+        112
+      ],
+      "id": "991029af-43fe-4ef8-85d0-422c7faf27e9",
+      "name": "Compute Form Hash"
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "triggerOn": "specificFolder",
+        "folderToWatch": {
+          "__rl": true,
+          "value": "GOOGLE_DRIVE_FOLDER_ID_PLACEHOLDER",
+          "mode": "list",
+          "cachedResultName": "DRIVE_FOLDER_NAME_PLACEHOLDER",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/GOOGLE_SHEET_ID_PLACEHOLDER/edit"
+        },
+        "event": "fileCreated",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [
+        -2176,
+        112
+      ],
+      "id": "db665e35-eaf0-4b15-be19-1ae67d6b0fb7",
+      "name": "Google Drive Trigger",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "GOOGLE_DRIVE_CREDENTIAL_ID_PLACEHOLDER",
+          "name": "Google Drive account (PLACEHOLDER)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.id }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        -1920,
+        112
+      ],
+      "id": "57b6393a-c4b1-4fda-bb35-b506e2410843",
+      "name": "Download file",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "GOOGLE_DRIVE_CREDENTIAL_ID_PLACEHOLDER",
+          "name": "Google Drive account (PLACEHOLDER)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const binaryData = await this.helpers.getBinaryDataBuffer(0, 'data');\nconst base64 = binaryData.toString('base64');\n\nreturn [{\n  json: {\n    image_base64: base64,\n    media_type: $input.first().binary.data.mimeType || 'image/jpeg',\n    employee_name: 'drive-upload',\n    received_at: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1680,
+        112
+      ],
+      "id": "7d1d06ec-85b3-4051-ad74-46fa6faea4d9",
+      "name": "Prepare Image Data"
+    }
+  ],
+  "connections": {
+    "Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "Compute Form Hash",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load System Prompt": {
+      "main": [
+        [
+          {
+            "node": "Claude Sonnet 4.6 - First Pass",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Sonnet 4.6 - First Pass": {
+      "main": [
+        [
+          {
+            "node": "Parse & Check Confidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Check Confidence": {
+      "main": [
+        [
+          {
+            "node": "Needs Opus Review?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Opus Review?": {
+      "main": [
+        [
+          {
+            "node": "Claude Opus 4.8 - Escalation Pass",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Escalation Needed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Opus 4.8 - Escalation Pass": {
+      "main": [
+        [
+          {
+            "node": "Parse Opus Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Opus Result": {
+      "main": [
+        [
+          {
+            "node": "Route: Review Queue or Main Sheet?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Escalation Needed": {
+      "main": [
+        [
+          {
+            "node": "Route: Review Queue or Main Sheet?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: Review Queue or Main Sheet?": {
+      "main": [
+        [
+          {
+            "node": "Write to Needs Review Queue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Write to Main Leads Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Form Hash": {
+      "main": [
+        [
+          {
+            "node": "Load System Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive Trigger": {
+      "main": [
+        [
+          {
+            "node": "Download file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file": {
+      "main": [
+        [
+          {
+            "node": "Prepare Image Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Image Data": {
+      "main": [
+        [
+          {
+            "node": "Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  }
+}

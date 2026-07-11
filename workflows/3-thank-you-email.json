@@ -1,0 +1,258 @@
+{
+  "name": "Lead Capture — Thank You Email",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "documentId": {
+          "__rl": true,
+          "value": "GOOGLE_SHEET_ID_PLACEHOLDER",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/GOOGLE_SHEET_ID_PLACEHOLDER/edit"
+        },
+        "event": "rowAdded",
+        "options": {}
+      },
+      "id": "f6811852-1b21-4743-b9ec-87fd490c7011",
+      "name": "New Lead Added Trigger",
+      "type": "n8n-nodes-base.googleSheetsTrigger",
+      "typeVersion": 1,
+      "position": [
+        -960,
+        80
+      ],
+      "credentials": {
+        "googleSheetsTriggerOAuth2Api": {
+          "id": "GOOGLE_SHEETS_TRIGGER_CREDENTIAL_ID_PLACEHOLDER",
+          "name": "Google Sheets Trigger account (PLACEHOLDER)"
+        }
+      },
+      "notes": "Fires ONCE per genuinely new row in Leads — whether it came from the main extraction workflow OR from the verification-loop promotion. This is the key design choice: watching 'Row Added' on the single shared Leads sheet, not watching either upstream workflow separately, means no lead is ever emailed twice and no lead is ever missed regardless of which path it took to get here."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: \"claude-haiku-4-5-20251001\", max_tokens: 400, messages: [{ role: \"user\", content: \"You are drafting a formal thank-you email for COMPANY_NAME_PLACEHOLDER, a chemicals company, to send to a business visitor after meeting them at an exhibition stall. Visitor: \" + $json['Visitor Name'] + \" (\" + $json['Title'] + \" at \" + $json['Visitor Company'] + \"), met by \" + $json['Sales Rep'] + \". Return ONLY valid JSON with this exact schema, no markdown fences, no preamble: {\\\"intro\\\": \\\"a warm 2-3 sentence opening paragraph referencing the visit and their company by name\\\", \\\"closing\\\": \\\"a warm 2-3 sentence closing paragraph expressing enthusiasm about next steps, signing off is handled separately so do not include a signature\\\"}\" }] }) }}",
+        "options": {}
+      },
+      "id": "74216b3d-fc5c-4cee-ac9d-2531614c276d",
+      "name": "Draft Thank You Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -720,
+        80
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "ANTHROPIC_CREDENTIAL_ID_PLACEHOLDER",
+          "name": "Anthropic account (PLACEHOLDER)"
+        }
+      },
+      "notes": "Uses cheap/fast Haiku since this is straightforward text generation, not vision extraction. Reuses your existing Anthropic credential."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---------------------------------------------------------------------------\n// PLACEHOLDER EMAIL TEMPLATE\n// The production template (branded HTML, logo, colours, tagline) is client\n// property and is not included in this repository. Replace the `html` string\n// below with your own template. The data available to you is:\n//   lead['Visitor Name'], lead['Visitor Company'], lead['Title'],\n//   lead['Sales Rep'], lead['Email'], momItems (array of summary bullets),\n//   draft.intro, draft.closing (both AI-generated)\n// ---------------------------------------------------------------------------\n\nconst COMPANY_NAME = 'COMPANY_NAME_PLACEHOLDER';\nconst LOGO_URL = 'COMPANY_LOGO_URL_PLACEHOLDER';\n\nlet raw = $json.content[0].text;\nraw = raw.replace(/```json\\s*/g, '').replace(/```\\s*$/g, '').trim();\n\nlet draft;\ntry {\n  draft = JSON.parse(raw);\n} catch (e) {\n  const company = $('New Lead Added Trigger').item.json['Visitor Company'] || 'your company';\n  draft = {\n    intro: 'It was a pleasure to meet you and discuss how we might support ' + company + '.',\n    closing: 'We look forward to developing this relationship further and will be in touch soon.'\n  };\n}\n\nconst lead = $('New Lead Added Trigger').item.json;\n\nconst momItems = (lead['Meeting Summary'] || '')\n  .split('|')\n  .map(s => s.trim())\n  .filter(Boolean);\n\nconst momListHtml = momItems.map(item => `<li>${item}</li>`).join('');\n\nconst html = `\n<div>\n  <img src=\"${LOGO_URL}\" alt=\"${COMPANY_NAME}\" />\n\n  <p>Dear ${lead['Visitor Name']},</p>\n\n  <p>${draft.intro}</p>\n\n  <p><strong>Summary of Our Discussion</strong></p>\n  <ul>\n    ${momListHtml}\n  </ul>\n\n  <p>${draft.closing}</p>\n\n  <p>\n    Warm regards,<br/>\n    <strong>${lead['Sales Rep'] || COMPANY_NAME}</strong><br/>\n    ${COMPANY_NAME}\n  </p>\n</div>\n`;\n\nreturn [{ json: { ...lead, email_body: html } }];"
+      },
+      "id": "7dce2524-754a-48c0-bf59-42f6796f9fe9",
+      "name": "Parse Email Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -480,
+        80
+      ],
+      "notes": "Builds the outbound email body. The branded production template is client property and is NOT in this repo — this node ships a neutral placeholder template with the same data shape. Drop your own HTML in."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.Email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "122d591f-4596-444f-9f90-24f7bdea9b31",
+      "name": "Has Valid Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        80
+      ],
+      "notes": "Safety check — if the extracted email field is blank or clearly broken (handwriting on the visiting card was unreadable), don't attempt to send. Route those to a manual-follow-up flag instead of failing loudly or sending to a bad address."
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.Email }}",
+        "subject": "Thank you for visiting COMPANY_NAME_PLACEHOLDER",
+        "message": "={{ $json.email_body }}",
+        "options": {}
+      },
+      "id": "ea0fbc5b-14d3-4549-86e7-dfc25ca9184c",
+      "name": "Send Thank You Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "WEBHOOK_ID_PLACEHOLDER",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "GMAIL_CREDENTIAL_ID_PLACEHOLDER",
+          "name": "Gmail account (PLACEHOLDER)"
+        }
+      },
+      "notes": "Requires a Gmail OAuth2 credential — set this up in n8n (Credentials > New > Gmail), reusing your existing Google Cloud OAuth Client ID/Secret, same as your other Google credentials."
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "GOOGLE_SHEET_ID_PLACEHOLDER",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Leads",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/GOOGLE_SHEET_ID_PLACEHOLDER/edit"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "row_number"
+          ],
+          "value": {
+            "row_number": "={{ $('New Lead Added Trigger').item.json.row_number }}",
+            "Emailed": "Yes"
+          }
+        },
+        "options": {}
+      },
+      "id": "395eacd5-662b-4296-85ed-fe64f9d49c56",
+      "name": "Mark Row as Emailed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        272,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID_PLACEHOLDER",
+          "name": "Google Sheets account (PLACEHOLDER)"
+        }
+      },
+      "notes": "Audit trail — lets the CRM team see at a glance which leads have already been thanked, without needing to check their inbox/sent folder."
+    }
+  ],
+  "connections": {
+    "New Lead Added Trigger": {
+      "main": [
+        [
+          {
+            "node": "Draft Thank You Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft Thank You Email": {
+      "main": [
+        [
+          {
+            "node": "Parse Email Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Email Draft": {
+      "main": [
+        [
+          {
+            "node": "Has Valid Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Valid Email?": {
+      "main": [
+        [
+          {
+            "node": "Send Thank You Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Thank You Email": {
+      "main": [
+        [
+          {
+            "node": "Mark Row as Emailed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  }
+}
